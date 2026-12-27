@@ -1,8 +1,11 @@
-﻿using Il2CppInterop.Runtime.Injection;
+﻿using AfflictionComponent.Components;
+using AfflictionComponent.Interfaces;
+using Il2CppInterop.Runtime.Injection;
 using Il2CppTLD.IntBackedUnit;
 
 [assembly: MelonInfo(typeof(ImprovedFirstAidPanel.Core), "ImprovedFirstAidPanel", "1.0.5", "EtherSystem", null)]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
+[assembly: MelonOptionalDependencies("AfflictionComponent")]
 
 namespace ImprovedFirstAidPanel
 {
@@ -149,6 +152,7 @@ namespace ImprovedFirstAidPanel
         private bool _altTreatment;
         private bool _hovered;
         private bool _pressed;
+        private bool _treatmentActive;
         private UILabel _label;
         private Vector3 _normalScale = Vector3.one;
 
@@ -164,6 +168,19 @@ namespace ImprovedFirstAidPanel
 
         public void Update()
         {
+            bool treatmentActive = FirstAidTreatmentRouter.IsTreatmentActive;
+            if (_treatmentActive != treatmentActive)
+            {
+                _treatmentActive = treatmentActive;
+                if (!treatmentActive)
+                {
+                    FirstAidTreatmentRouter.CancelTreatment(_panel);
+                    FirstAidTreatmentButtonManager.Refresh(_panel);
+                }
+
+                ApplyVisualState();
+            }
+
             bool hovered = UICamera.hoveredObject == gameObject;
             if (_hovered == hovered) return;
 
@@ -249,9 +266,9 @@ namespace ImprovedFirstAidPanel
             bool showMain = hasMainTreatment && hasAltTreatment && IsMainTreatmentVisible(panel);
             bool showAlt = hasAltTreatment && IsAltTreatmentVisible(panel);
 
-            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetSingle, MainButtonName, false, showSingle);
-            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetMultiLeft, MainButtonName, false, showMain);
-            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetMultiRight, AltButtonName, true, showAlt);
+            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetSingle, panel.m_TreatmentBorderSingle, MainButtonName, false, showSingle);
+            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetMultiLeft, panel.m_TreatmentBorderMultiLeft, MainButtonName, false, showMain);
+            RefreshTreatmentButton(panel, panel.m_TreatmentWidgetMultiRight, panel.m_TreatmentBorderMultiRight, AltButtonName, true, showAlt);
         }
 
         private static bool HasMainTreatment(Panel_FirstAid panel)
@@ -282,7 +299,7 @@ namespace ImprovedFirstAidPanel
             return panel.m_TreatmentWidgetMultiRight.alpha > 0.1f;
         }
 
-        private static void RefreshTreatmentButton(Panel_FirstAid panel, UIWidget anchorWidget, string buttonName, bool altTreatment, bool shouldShow)
+        private static void RefreshTreatmentButton(Panel_FirstAid panel, UIWidget anchorWidget, UISprite border, string buttonName, bool altTreatment, bool shouldShow)
         {
             if (anchorWidget == null) return;
 
@@ -297,6 +314,17 @@ namespace ImprovedFirstAidPanel
             buttonObject.transform.localScale = Vector3.one;
 
             UpdateButton(buttonObject, panel, altTreatment);
+
+            if (FirstAidTreatmentRouter.CanStartTreatment(panel, altTreatment))
+                ShowTreatmentAvailable(panel, anchorWidget, border);
+        }
+
+        private static void ShowTreatmentAvailable(Panel_FirstAid panel, UIWidget anchorWidget, UISprite border)
+        {
+            anchorWidget.alpha = panel.m_HasTreatmentAlpha;
+
+            if (border != null) border.color = Color.green;
+            if (panel.m_TreatmentDontHaveItemsLabel != null) panel.m_TreatmentDontHaveItemsLabel.enabled = false;
         }
 
         private static GameObject FindOrCreateButton(Panel_FirstAid panel, UIWidget anchorWidget, string buttonName, bool altTreatment)
@@ -325,7 +353,7 @@ namespace ImprovedFirstAidPanel
                 ConfigureLabel(label, panel, altTreatment);
 
             BoxCollider collider = buttonObject.GetComponent<BoxCollider>() ?? buttonObject.AddComponent<BoxCollider>();
-            collider.enabled = FirstAidTreatmentRouter.CanStartTreatment(panel, altTreatment);
+            collider.enabled = true;
             collider.isTrigger = true;
             collider.center = Vector3.zero;
             collider.size = new Vector3(ButtonWidth, ButtonHeight, 1f);
@@ -345,7 +373,7 @@ namespace ImprovedFirstAidPanel
                 ConfigureLabel(label, panel, altTreatment);
 
             BoxCollider collider = buttonObject.GetComponent<BoxCollider>() ?? buttonObject.AddComponent<BoxCollider>();
-            collider.enabled = FirstAidTreatmentRouter.CanStartTreatment(panel, altTreatment);
+            collider.enabled = true;
             collider.isTrigger = true;
             collider.center = Vector3.zero;
             collider.size = new Vector3(ButtonWidth, ButtonHeight, 1f);
@@ -403,13 +431,18 @@ namespace ImprovedFirstAidPanel
         private static bool s_OverhaulTreatmentActive;
         private static int s_PendingAfflictionIndex;
         private static AfflictionType s_PendingAfflictionType;
+        private static bool? s_AfflictionComponentLoaded;
 
-        internal static bool IsTreatmentActive => s_OverhaulTreatmentActive;
+        internal static bool IsTreatmentActive => s_OverhaulTreatmentActive && IsProgressBarRunning();
 
-        private static FieldInfo s_SelectedCustomAfflictionField;
-        private static FieldInfo s_CustomAfflictionListField;
-        private static MethodInfo s_GetAfflictionManagerInstanceMethod;
-        private static bool s_ReflectionCached;
+        private static bool IsAfflictionComponentLoaded
+        {
+            get
+            {
+                s_AfflictionComponentLoaded ??= AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == "AfflictionComponent");
+                return s_AfflictionComponentLoaded.Value;
+            }
+        }
 
         internal static bool StartTreatment(Panel_FirstAid panel, bool altTreatment)
         {
@@ -420,6 +453,14 @@ namespace ImprovedFirstAidPanel
             }
 
             if (!Begin(panel)) return false;
+            if (!CanApplyPendingTreatment())
+            {
+                GameAudioManager.PlayGUIError();
+                HUDMessage.AddMessage("You can't use this treatment right now.");
+                AbortOverhaulTreatment(panel);
+                return false;
+            }
+
             if (!CopyTreatmentItems(panel, altTreatment))
             {
                 AbortOverhaulTreatment(panel);
@@ -440,28 +481,47 @@ namespace ImprovedFirstAidPanel
             if (panel == null) return false;
             if (!panel.IsEnabled()) return false;
             if (panel.m_SelectedAffButton == null) return false;
-            if (s_OverhaulTreatmentActive) return false;
+            if (IsTreatmentActive) return false;
+            if (IsSelectedDoseBlocked(panel)) return false;
 
-            Il2CppSystem.Collections.Generic.List<string> source = altTreatment ? panel.m_AltTreatmentItems : panel.m_MainTreatmentItems;
-            if (source == null || source.Count <= 0) return false;
+            return HasRequiredItems(altTreatment ? panel.m_AltTreatmentItems : panel.m_MainTreatmentItems);
+        }
 
-            return !IsSelectedIntestinalParasitesBlocked(panel);
+        internal static void CancelTreatment(Panel_FirstAid panel)
+        {
+            if (!s_OverhaulTreatmentActive) return;
+
+            AbortOverhaulTreatment(panel);
+        }
+
+        internal static void ReleaseStaleTreatment()
+        {
+            if (IsTreatmentActive) return;
+
+            s_OverhaulTreatmentActive = false;
         }
 
         internal static void NotifyTreatmentBlocked(Panel_FirstAid panel, bool altTreatment)
         {
             if (panel == null) return;
-            if (s_OverhaulTreatmentActive) return;
-            if (!IsSelectedIntestinalParasitesBlocked(panel)) return;
+            if (IsTreatmentActive) return;
 
-            GameAudioManager.PlayGUIError();
-            HUDMessage.AddMessage("Daily dose already taken.");
+            if (IsSelectedDoseBlocked(panel))
+            {
+                GameAudioManager.PlayGUIError();
+                HUDMessage.AddMessage("Daily dose already taken.");
+                return;
+            }
+
+            NotifyMissingItem(altTreatment ? panel.m_AltTreatmentItems : panel.m_MainTreatmentItems);
         }
 
         internal static string GetTreatmentButtonText(Panel_FirstAid panel, bool altTreatment)
         {
             if (IsSelectedIntestinalParasites(panel))
                 return HasTakenIntestinalParasitesDoseToday() ? "DOSE TAKEN" : "DAILY DOSE";
+
+            if (HasTakenCustomDoseToday(panel)) return "DOSE TAKEN";
 
             return altTreatment ? "USE ALT" : "USE";
         }
@@ -472,7 +532,7 @@ namespace ImprovedFirstAidPanel
 
             if (panel == null)
             {
-                s_OverhaulTreatmentActive = false;
+                AbortOverhaulTreatment(null);
                 return false;
             }
 
@@ -482,9 +542,10 @@ namespace ImprovedFirstAidPanel
                 return false;
             }
 
-            if (panel.m_TreatmentItemsToUse != null && panel.m_TreatmentItemsToUse.Count > 0)
+            if (panel.m_TreatmentItemsToUse != null && panel.m_TreatmentItemsToUse.Count > 0 && CanApplyPendingTreatment())
             {
-                panel.RefreshCheckmarks();
+                if (!panel.m_TreatmentItemsToUse.Contains(panel.m_ItemJustUsed)) panel.RefreshCheckmarks();
+
                 panel.RefreshKit();
 
                 if (!UseNextTreatmentItem(panel))
@@ -511,8 +572,8 @@ namespace ImprovedFirstAidPanel
             s_PendingAfflictionType = panel.GetSelectedAfflictionType();
             s_PendingAfflictionIndex = panel.GetSelectedAfflictionIndex();
 
-            if (s_PendingAfflictionType == AfflictionType.Generic)
-                PrepareSelectedCustomAffliction(s_PendingAfflictionIndex);
+            if (IsAfflictionComponentLoaded)
+                CustomAfflictionBridge.Begin(s_PendingAfflictionType == AfflictionType.Generic ? s_PendingAfflictionIndex : -1);
 
             return true;
         }
@@ -531,9 +592,42 @@ namespace ImprovedFirstAidPanel
             }
 
             for (int i = 0; i < source.Count; i++)
-                panel.m_TreatmentItemsToUse.Add(source[i]);
+            {
+                int applications = GetTreatmentApplications(source[i], altTreatment);
+                for (int j = 0; j < applications; j++)
+                    panel.m_TreatmentItemsToUse.Add(source[i]);
+            }
 
             return true;
+        }
+
+        private static int GetTreatmentApplications(string itemName, bool altTreatment)
+        {
+            GearItem gearItem = GetTreatmentGearItem(itemName);
+            if (gearItem == null || gearItem.m_FirstAidItem == null) return 1;
+
+            int unitsPerUse = gearItem.m_StackableItem != null ? Math.Max(1, gearItem.m_FirstAidItem.m_UnitsPerUse) : 1;
+            int available = GameManager.GetInventoryComponent().NumGearInInventory(gearItem.name) / unitsPerUse;
+            int required = 1;
+
+            if (s_PendingAfflictionType == AfflictionType.Generic)
+                required = CustomAfflictionBridge.GetRequiredApplications(itemName, altTreatment);
+            else if (s_PendingAfflictionType == AfflictionType.BrokenRib)
+                required = GetRequiredBrokenRibApplications(gearItem.m_FirstAidItem, unitsPerUse);
+
+            return Math.Max(1, Math.Min(required, available));
+        }
+
+        private static int GetRequiredBrokenRibApplications(FirstAidItem firstAidItem, int unitsPerUse)
+        {
+            BrokenRib brokenRib = GameManager.GetBrokenRibComponent();
+            if (brokenRib == null) return 1;
+
+            int requiredUnits = firstAidItem.m_AppliesBandage ? brokenRib.GetRequiredBandages(s_PendingAfflictionIndex)
+                : firstAidItem.m_KillsPain ? brokenRib.GetRequiredPainKiller(s_PendingAfflictionIndex)
+                : 1;
+
+            return (requiredUnits + unitsPerUse - 1) / unitsPerUse;
         }
 
         private static bool UseNextTreatmentItem(Panel_FirstAid panel)
@@ -570,7 +664,8 @@ namespace ImprovedFirstAidPanel
                 PlayerManager playerManager = GameManager.GetPlayerManagerComponent();
                 if (playerManager == null) return false;
 
-                playerManager.UseInventoryItem(gearItem, ItemLiquidVolume.FromLiters(-1f), false);
+                if (!playerManager.UseInventoryItem(gearItem, ItemLiquidVolume.FromLiters(-1f), false)) return false;
+
                 playerManager.m_UsedItemFromFirstAidPanel = true;
                 return true;
             }
@@ -601,7 +696,7 @@ namespace ImprovedFirstAidPanel
 
             if (s_PendingAfflictionType == AfflictionType.Generic)
             {
-                if (!PrepareSelectedCustomAffliction(s_PendingAfflictionIndex)) return false;
+                if (!CustomAfflictionBridge.SelectPending()) return false;
 
                 result = playerManager.TreatAfflictionWithFirstAid(gearItem.m_FirstAidItem, Affliction.InvalidAffliction);
                 playerManager.m_UsedItemFromFirstAidPanel = true;
@@ -617,7 +712,7 @@ namespace ImprovedFirstAidPanel
 
         private static void AbortOverhaulTreatment(Panel_FirstAid panel)
         {
-            s_OverhaulTreatmentActive = false;
+            EndOverhaulTreatment();
 
             PlayerManager playerManager = GameManager.GetPlayerManagerComponent();
             if (playerManager != null)
@@ -641,9 +736,26 @@ namespace ImprovedFirstAidPanel
             return panel.GetSelectedAfflictionType() == AfflictionType.IntestinalParasites;
         }
 
-        private static bool IsSelectedIntestinalParasitesBlocked(Panel_FirstAid panel)
+        private static bool IsSelectedDoseBlocked(Panel_FirstAid panel)
         {
-            return IsSelectedIntestinalParasites(panel) && HasTakenIntestinalParasitesDoseToday();
+            if (IsSelectedIntestinalParasites(panel)) return HasTakenIntestinalParasitesDoseToday();
+
+            return HasTakenCustomDoseToday(panel);
+        }
+
+        private static bool HasTakenCustomDoseToday(Panel_FirstAid panel)
+        {
+            if (panel == null) return false;
+            if (panel.m_SelectedAffButton == null) return false;
+            if (panel.GetSelectedAfflictionType() != AfflictionType.Generic) return false;
+
+            return IsAfflictionComponentLoaded && CustomAfflictionBridge.HasTakenDoseToday(panel.GetSelectedAfflictionIndex());
+        }
+
+        private static bool IsProgressBarRunning()
+        {
+            Panel_GenericProgressBar progressBar = InterfaceManager.GetPanel<Panel_GenericProgressBar>();
+            return progressBar != null && progressBar.IsEnabled();
         }
 
         private static bool HasTakenIntestinalParasitesDoseToday()
@@ -652,9 +764,16 @@ namespace ImprovedFirstAidPanel
             return intestinalParasites != null && intestinalParasites.HasTakenDoseToday();
         }
 
-        private static void FinishOverhaulTreatment(Panel_FirstAid panel)
+        private static void EndOverhaulTreatment()
         {
             s_OverhaulTreatmentActive = false;
+
+            if (IsAfflictionComponentLoaded) CustomAfflictionBridge.End();
+        }
+
+        private static void FinishOverhaulTreatment(Panel_FirstAid panel)
+        {
+            EndOverhaulTreatment();
 
             PlayerManager playerManager = GameManager.GetPlayerManagerComponent();
             if (playerManager != null)
@@ -711,20 +830,59 @@ namespace ImprovedFirstAidPanel
             panel.m_RightPageHealthyObject?.SetActive(!hasVisibleEntries);
         }
 
+        private static bool HasRequiredItems(Il2CppSystem.Collections.Generic.List<string> source)
+        {
+            if (source == null || source.Count <= 0) return false;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                GearItem gearItem = GetTreatmentGearItem(source[i]);
+                if (!IsTreatmentGearAvailable(gearItem) || !HasRequiredUnits(gearItem)) return false;
+            }
+
+            return true;
+        }
+
+        private static void NotifyMissingItem(Il2CppSystem.Collections.Generic.List<string> source)
+        {
+            if (source == null) return;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                GearItem gearItem = GetTreatmentGearItem(source[i]);
+                if (!IsTreatmentGearAvailable(gearItem))
+                {
+                    GameAudioManager.PlayGUIError();
+                    HUDMessage.AddMessage("You don't have the required item.");
+                    return;
+                }
+
+                if (gearItem.m_FirstAidItem != null && !CanUseFirstAidItem(gearItem)) return;
+            }
+        }
+
+        private static bool IsTreatmentGearAvailable(GearItem gearItem)
+        {
+            if (gearItem == null) return false;
+            if (gearItem.m_WaterSupply == null) return true;
+
+            return gearItem.m_WaterSupply.m_VolumeInLiters > ItemLiquidVolume.Zero;
+        }
+
+        private static bool HasRequiredUnits(GearItem gearItem)
+        {
+            if (gearItem.m_FirstAidItem == null || gearItem.m_StackableItem == null) return true;
+
+            return GameManager.GetInventoryComponent().NumGearInInventory(gearItem.name) >= gearItem.m_FirstAidItem.m_UnitsPerUse;
+        }
+
         private static bool CanUseFirstAidItem(GearItem gearItem)
         {
             if (gearItem == null || gearItem.m_FirstAidItem == null) return false;
-
-            StackableItem stackableItem = gearItem.m_StackableItem;
-            if (stackableItem == null) return true;
-
-            int available = GameManager.GetInventoryComponent().NumGearInInventory(gearItem.name);
-            int required = gearItem.m_FirstAidItem.m_UnitsPerUse;
-
-            if (available >= required) return true;
+            if (HasRequiredUnits(gearItem)) return true;
 
             GameAudioManager.PlayGUIError();
-            HUDMessage.AddMessage($"You need {required} pills for this treatment.");
+            HUDMessage.AddMessage($"You need {gearItem.m_FirstAidItem.m_UnitsPerUse} pills for this treatment.");
 
             return false;
         }
@@ -755,66 +913,73 @@ namespace ImprovedFirstAidPanel
             return false;
         }
 
-        private static bool PrepareSelectedCustomAffliction(int selectedIndex)
+        private static bool CanApplyPendingTreatment()
         {
-            ClearSelectedCustomAffliction();
+            if (s_PendingAfflictionType != AfflictionType.Generic) return true;
 
-            if (!CacheAfflictionComponentReflection()) return false;
+            return IsAfflictionComponentLoaded && CustomAfflictionBridge.CanApplyPending();
+        }
+    }
 
-            object manager = s_GetAfflictionManagerInstanceMethod.Invoke(null, null);
-            if (manager == null) return false;
+    internal static class CustomAfflictionBridge
+    {
+        private static readonly FieldInfo s_SelectedAfflictionField = typeof(AfflictionManager).Assembly
+            .GetType("AfflictionComponent.Patches.PanelAfflictionPatches.GlobalFields")?
+            .GetField("selectedCustomAffliction", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-            if (s_CustomAfflictionListField.GetValue(manager) is not IList afflictions) return false;
-            if (selectedIndex < 0 || selectedIndex >= afflictions.Count) return false;
+        private static readonly MethodInfo s_ApplyRemedyConditionMethod = AccessTools.Method(typeof(CustomAffliction), "ApplyRemedyCondition");
 
-            object selectedCustomAffliction = afflictions[selectedIndex];
-            if (selectedCustomAffliction == null) return false;
+        private static CustomAffliction s_PendingAffliction;
 
-            s_SelectedCustomAfflictionField.SetValue(null, selectedCustomAffliction);
+        private static List<CustomAffliction> Afflictions => AfflictionManager.GetAfflictionManagerInstance()?.m_Afflictions;
+
+        internal static void Begin(int index)
+        {
+            s_PendingAffliction = GetAffliction(index);
+            s_SelectedAfflictionField?.SetValue(null, null);
+        }
+
+        internal static void End()
+        {
+            s_PendingAffliction = null;
+            s_SelectedAfflictionField?.SetValue(null, null);
+        }
+
+        internal static bool SelectPending()
+        {
+            if (s_SelectedAfflictionField == null || !IsPendingActive()) return false;
+
+            s_SelectedAfflictionField.SetValue(null, s_PendingAffliction);
             return true;
         }
 
-        private static void ClearSelectedCustomAffliction()
+        internal static bool CanApplyPending()
         {
-            if (!s_ReflectionCached) return;
-            if (s_SelectedCustomAfflictionField == null) return;
-
-            s_SelectedCustomAfflictionField.SetValue(null, null);
+            return IsPendingActive() && s_ApplyRemedyConditionMethod?.Invoke(s_PendingAffliction, null) is not false;
         }
 
-        private static bool CacheAfflictionComponentReflection()
+        internal static bool HasTakenDoseToday(int index)
         {
-            if (s_ReflectionCached)
-                return s_SelectedCustomAfflictionField != null
-                       && s_CustomAfflictionListField != null
-                       && s_GetAfflictionManagerInstanceMethod != null;
+            return GetAffliction(index) is IDoseTreatment { HasTakenDoseToday: true };
+        }
 
-            s_ReflectionCached = true;
+        internal static int GetRequiredApplications(string itemName, bool altTreatment)
+        {
+            if (s_PendingAffliction is IDoseTreatment) return 1;
+            if (s_PendingAffliction is not IRemedies remedies) return 1;
 
-            Assembly afflictionComponentAssembly = null;
+            return (altTreatment ? remedies.AltRemedyItems : remedies.RemedyItems)?.FirstOrDefault(remedy => remedy.Item1 == itemName)?.Item3 ?? 1;
+        }
 
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (assembly.GetName().Name != "AfflictionComponent") continue;
+        private static bool IsPendingActive()
+        {
+            return s_PendingAffliction != null && Afflictions?.Contains(s_PendingAffliction) == true;
+        }
 
-                afflictionComponentAssembly = assembly;
-                break;
-            }
-
-            if (afflictionComponentAssembly == null) return false;
-
-            Type globalFieldsType = afflictionComponentAssembly.GetType("AfflictionComponent.Patches.PanelAfflictionPatches.GlobalFields", false);
-            Type managerType = afflictionComponentAssembly.GetType("AfflictionComponent.Components.AfflictionManager", false);
-
-            if (globalFieldsType == null || managerType == null) return false;
-
-            s_SelectedCustomAfflictionField = AccessTools.Field(globalFieldsType, "selectedCustomAffliction");
-            s_CustomAfflictionListField = AccessTools.Field(managerType, "m_Afflictions");
-            s_GetAfflictionManagerInstanceMethod = AccessTools.Method(managerType, "GetAfflictionManagerInstance");
-
-            return s_SelectedCustomAfflictionField != null
-                   && s_CustomAfflictionListField != null
-                   && s_GetAfflictionManagerInstanceMethod != null;
+        private static CustomAffliction GetAffliction(int index)
+        {
+            List<CustomAffliction> afflictions = Afflictions;
+            return afflictions != null && index >= 0 && index < afflictions.Count ? afflictions[index] : null;
         }
     }
 
@@ -828,6 +993,7 @@ namespace ImprovedFirstAidPanel
                 if (__instance == null) return;
                 if (!enable) return;
 
+                FirstAidTreatmentRouter.ReleaseStaleTreatment();
                 FirstAidTreatmentButtonManager.Refresh(__instance);
             }
         }
@@ -861,6 +1027,15 @@ namespace ImprovedFirstAidPanel
             private static bool Prefix(Panel_FirstAid __instance)
             {
                 return FirstAidTreatmentRouter.TryHandleFirstAidItemCallback(__instance);
+            }
+        }
+
+        [HarmonyPatch(typeof(Panel_FirstAid), nameof(Panel_FirstAid.ProgressBarCancel))]
+        private static class ProgressBarCancelPatch
+        {
+            private static void Postfix(Panel_FirstAid __instance)
+            {
+                FirstAidTreatmentRouter.CancelTreatment(__instance);
             }
         }
     }
@@ -961,16 +1136,15 @@ namespace ImprovedFirstAidPanel
             FirstAidEntrySnapshot selectedEntry = FirstAidEntrySnapshot.From(panel.m_SelectedAffButton);
             List<FirstAidEntrySnapshot> entries = CollectMatchingEntries(panel);
 
-            panel.m_ScrollListEffects.CleanUp();
-
             if (entries.Count <= 0)
             {
-                panel.m_ScrollListEffects.CreateList(0);
-                panel.m_SelectedAffButton = null;
-                panel.HideRightPage();
+                FirstAidBodyFilter.Clear();
+                SelectFirstVisibleAffliction(panel);
                 panel.UpdateScrollbar();
                 return;
             }
+
+            panel.m_ScrollListEffects.CleanUp();
 
             int selectedIndex = GetSelectedEntryIndex(entries, selectedEntry);
             if (selectedIndex < 0) selectedIndex = 0;

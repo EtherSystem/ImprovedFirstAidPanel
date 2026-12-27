@@ -31,6 +31,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Reference Include="AfflictionComponent">
+			<HintPath>$(TheLongDarkPath)\Mods\AfflictionComponent.dll</HintPath>
+		</Reference>
+	</ItemGroup>
+
+	<ItemGroup>
 		<Using Include="System" />
 		<Using Include="System.Collections" />
 		<Using Include="System.Collections.Generic" />
