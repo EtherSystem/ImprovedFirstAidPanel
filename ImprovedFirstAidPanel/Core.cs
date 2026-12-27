@@ -3,7 +3,7 @@ using AfflictionComponent.Interfaces;
 using Il2CppInterop.Runtime.Injection;
 using Il2CppTLD.IntBackedUnit;
 
-[assembly: MelonInfo(typeof(ImprovedFirstAidPanel.Core), "ImprovedFirstAidPanel", "1.0.5", "EtherSystem", null)]
+[assembly: MelonInfo(typeof(ImprovedFirstAidPanel.Core), "ImprovedFirstAidPanel", "1.0.6", "EtherSystem", null)]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 [assembly: MelonOptionalDependencies("AfflictionComponent")]
 
